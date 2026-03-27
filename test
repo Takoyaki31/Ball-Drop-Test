@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Surface Impact Simulation</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <style>
+        :root {
+            --primary: #00ff88;
+            --danger: #ff3366;
+            --bg: #0f172a;
+            --panel: #1e293b;
+            --text: #f8fafc;
+        }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--bg);
+            color: var(--text);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            display: flex;
+            gap: 20px;
+            background: var(--panel);
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        .canvas-container {
+            position: relative;
+            border-radius: 8px;
+            overflow: hidden;
+            border: 2px solid #334155;
+        }
+        .controls {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            min-width: 300px;
+        }
+        h2 { margin: 0 0 10px 0; font-size: 1.5rem; }
+        p { margin: 0; color: #94a3b8; font-size: 0.9rem; line-height: 1.4;}
+        
+        .slider-group {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            background: #0f172a;
+            padding: 15px;
+            border-radius: 8px;
+        }
+        .labels {
+            display: flex;
+            justify-content: space-between;
+            font-weight: bold;
+            font-size: 0.85rem;
+        }
+        .soft-label { color: var(--primary); }
+        .hard-label { color: var(--danger); }
+        
+        input[type=range] {
+            width: 100%;
+            cursor: pointer;
+        }
+        
+        button {
+            background-color: #3b82f6;
+            color: white;
+            border: none;
+            padding: 12px 20px;
+            font-size: 1rem;
+            font-weight: bold;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        button:hover { background-color: #2563eb; }
+        
+        .graph-container {
+            background: #0f172a;
+            padding: 15px;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        #graphCanvas {
+            background: #000;
+            border-bottom: 2px solid #334155;
+            border-left: 2px solid #334155;
+            margin-top: 10px;
+        }
+        .status {
+            margin-top: 10px;
+            font-weight: bold;
+            font-size: 1.1rem;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <div class="canvas-container" id="sim-container"></div>
+
+        <div class="controls">
+            <div>
+                <h2>Surface Mechanics</h2>
+                <p>Observe the trade-off between energy return (bounce) and impact force (G-force).</p>
+            </div>
+
+            <div class="slider-group">
+                <div class="labels">
+                    <span class="soft-label">Soft (High Absorption)</span>
+                    <span class="hard-label">Hard (High Energy Return)</span>
+                </div>
+                <input type="range" id="stiffnessSlider" min="0" max="100" value="50">
+            </div>
+
+            <button id="dropBtn">Drop Athlete (Ball)</button>
+
+            <div class="graph-container">
+                <h3 style="margin:0; font-size: 1rem;">Impact Force vs. Time</h3>
+                <canvas id="graphCanvas" width="280" height="120"></canvas>
+                <div class="status" id="statusText">Impact: 0.0 G</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Matter.js Setup ---
+        const Engine = Matter.Engine,
+              Render = Matter.Render,
+              Runner = Matter.Runner,
+              Bodies = Matter.Bodies,
+              Composite = Matter.Composite,
+              Events = Matter.Events;
+
+        const engine = Engine.create();
+        
+        // Render Canvas
+        const render = Render.create({
+            element: document.getElementById('sim-container'),
+            engine: engine,
+            options: {
+                width: 350,
+                height: 400,
+                wireframes: false,
+                background: '#0f172a'
+            }
+        });
+
+        // Create the Ball (Athlete)
+        const ball = Bodies.circle(175, 50, 20, { 
+            restitution: 0.8, // Base bounce
+            friction: 0.005,
+            density: 0.04,
+            render: { fillStyle: '#3b82f6' }
+        });
+
+        // Create the Floor
+        const floor = Bodies.rectangle(175, 380, 350, 40, { 
+            isStatic: true,
+            restitution: 0.5, // Will be changed by slider
+            render: { fillStyle: '#cbd5e1' }
+        });
+
+        // Walls
+        const leftWall = Bodies.rectangle(0, 200, 10, 400, { isStatic: true, render: { visible: false } });
+        const rightWall = Bodies.rectangle(350, 200, 10, 400, { isStatic: true, render: { visible: false } });
+
+        Composite.add(engine.world, [ball, floor, leftWall, rightWall]);
+        Render.run(render);
+        const runner = Runner.create();
+        Runner.run(runner, engine);
+
+        // --- UI & Logic Setup ---
+        const slider = document.getElementById('stiffnessSlider');
+        const dropBtn = document.getElementById('dropBtn');
+        const statusText = document.getElementById('statusText');
+        const graphCanvas = document.getElementById('graphCanvas');
+        const ctx = graphCanvas.getContext('2d');
+        
+        let hasHit = false;
+
+        // Clear Graph
+        function clearGraph() {
+            ctx.clearRect(0, 0, graphCanvas.width, graphCanvas.height);
+            statusText.innerText = "Impact: 0.0 G";
+            statusText.style.color = "#f8fafc";
+        }
+
+        // Drop Button Event
+        dropBtn.addEventListener('click', () => {
+            Matter.Body.setPosition(ball, { x: 175, y: 50 });
+            Matter.Body.setVelocity(ball, { x: 0, y: 0 });
+            Matter.Body.setAngularVelocity(ball, 0);
+            hasHit = false;
+            clearGraph();
+        });
+
+        // Slider Event (Changes Floor Restitution/Bounciness)
+        slider.addEventListener('input', () => {
+            const val = slider.value;
+            // Map 0-100 to 0.1 (Soft) - 0.9 (Hard)
+            const bounciness = 0.1 + (val / 100) * 0.8; 
+            floor.restitution = bounciness;
+            
+            // Visual indicator: Floor changes color based on hardness
+            const r = Math.floor(200 + (val / 100) * 55);
+            const g = Math.floor(255 - (val / 100) * 200);
+            const b = Math.floor(200 - (val / 100) * 150);
+            floor.render.fillStyle = `rgb(${r},${g},${b})`;
+        });
+
+        // Collision Event (Draw Graph)
+        Events.on(engine, 'collisionStart', (event) => {
+            if (hasHit) return; // Only draw on first bounce
+            
+            const pairs = event.pairs;
+            for (let i = 0; i < pairs.length; i++) {
+                const bodyA = pairs[i].bodyA;
+                const bodyB = pairs[i].bodyB;
+
+                if ((bodyA === ball && bodyB === floor) || (bodyB === ball && bodyA === floor)) {
+                    hasHit = true;
+                    drawImpactGraph(slider.value);
+                }
+            }
+        });
+
+        // Draw the Force vs Time Graph
+        function drawImpactGraph(stiffnessValue) {
+            clearGraph();
+            
+            // Map stiffness (0-100) to G-Force (approx 3.0G to 5.5G based on your research)
+            const gForce = 3.0 + (stiffnessValue / 100) * 2.5;
+            
+            // Graph parameters
+            // Hard = High spike, narrow base (short time). Soft = Low bump, wide base (long time).
+            const peakHeight = (gForce / 6) * graphCanvas.height; 
+            const pulseWidth = 120 - (stiffnessValue * 0.8); // Softer = wider
+            const startX = (graphCanvas.width / 2) - (pulseWidth / 2);
+            
+            ctx.beginPath();
+            ctx.moveTo(0, graphCanvas.height);
+            ctx.lineTo(startX, graphCanvas.height);
+            
+            // Draw a Bezier curve to simulate an impact pulse
+            ctx.bezierCurveTo(
+                startX + (pulseWidth * 0.2), graphCanvas.height, // Control point 1
+                startX + (pulseWidth * 0.5), graphCanvas.height - peakHeight, // Peak
+                startX + (pulseWidth * 0.5), graphCanvas.height - peakHeight // Peak
+            );
+            ctx.bezierCurveTo(
+                startX + (pulseWidth * 0.5), graphCanvas.height - peakHeight, // Peak
+                startX + (pulseWidth * 0.8), graphCanvas.height, // Control point 2
+                startX + pulseWidth, graphCanvas.height // End
+            );
+            
+            ctx.lineTo(graphCanvas.width, graphCanvas.height);
+            
+            // Style the line based on danger level
+            ctx.lineWidth = 4;
+            if (gForce > 4.5) {
+                ctx.strokeStyle = '#ff3366'; // Red/Danger
+                statusText.style.color = '#ff3366';
+            } else if (gForce > 3.8) {
+                ctx.strokeStyle = '#fbbf24'; // Yellow/Warning
+                statusText.style.color = '#fbbf24';
+            } else {
+                ctx.strokeStyle = '#00ff88'; // Green/Safe
+                statusText.style.color = '#00ff88';
+            }
+            
+            ctx.stroke();
+            
+            // Fill under the curve
+            ctx.lineTo(graphCanvas.width, graphCanvas.height);
+            ctx.lineTo(0, graphCanvas.height);
+            ctx.fillStyle = ctx.strokeStyle + '40'; // Add transparency
+            ctx.fill();
+
+            statusText.innerText = `Peak Impact: ${gForce.toFixed(1)} G`;
+        }
+        
+        // Initialize color
+        slider.dispatchEvent(new Event('input'));
+
+    </script>
+</body>
+</html>
